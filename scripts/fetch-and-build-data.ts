@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { aggregateListings, factionFromHouseName, rulesetLabel, type AppBundle, type BundleItem, type BundleRecipe, type BundleSeries, type HistoryFile, type Listing } from '@forevercraft/shared';
+import { catalogFile, ensureCatalog } from './sync-recipes.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const historyDir = path.join(root, 'data', 'history');
-const seedFile = path.join(root, 'data', 'forever-recipes-seed.json');
 const bundleFile = path.join(root, 'client', 'public', 'data', 'app.json');
 const USER_AGENT = 'ForeverCraft/1.0';
 const DAY_MS = 86_400_000;
@@ -28,7 +28,8 @@ function num(value: unknown, fallback = 0): number {
 }
 
 function loadCatalog(): Catalog {
-  const raw = JSON.parse(fs.readFileSync(seedFile, 'utf8')) as { items?: unknown[]; recipes?: unknown[] };
+  if (!fs.existsSync(catalogFile)) throw new Error('Recipe catalog is missing. Run npm run recipes first.');
+  const raw = JSON.parse(fs.readFileSync(catalogFile, 'utf8')) as { items?: unknown[]; recipes?: unknown[] };
   const items = new Map<number, BundleItem>();
   for (const entry of raw.items ?? []) {
     if (!isRecord(entry) || typeof entry.name !== 'string') continue;
@@ -228,6 +229,37 @@ function columnIndex(fields: unknown, name: string, fallback: number): number {
   return index >= 0 ? index : fallback;
 }
 
+function pointsFromBulk(json: unknown, sinceMs: number, tracked: Set<number>): Map<number, number[][]> {
+  const out = new Map<number, number[][]>();
+  if (!isRecord(json) || !Array.isArray(json.days) || !isRecord(json.items)) return out;
+  const days = json.days;
+  const iMin = columnIndex(json.fields, 'minp', 0);
+  const iMkt = columnIndex(json.fields, 'mkt', 1);
+  const iMed = columnIndex(json.fields, 'med', 2);
+  const iQty = columnIndex(json.fields, 'qty', 3);
+  for (const [key, rows] of Object.entries(json.items)) {
+    const itemId = Number(key);
+    if (!Number.isInteger(itemId) || !tracked.has(itemId) || !Array.isArray(rows)) continue;
+    const points: number[][] = [];
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index];
+      const day = days[index];
+      if (!Array.isArray(row) || typeof day !== 'number') continue;
+      const ts = day < 1e12 ? Math.round(day * 1000) : Math.round(day);
+      if (ts < sinceMs) continue;
+      const min = typeof row[iMin] === 'number' ? toCopper(row[iMin]) : null;
+      const market = typeof row[iMkt] === 'number' ? toCopper(row[iMkt]) : null;
+      const median = typeof row[iMed] === 'number' ? toCopper(row[iMed]) : null;
+      const qty = typeof row[iQty] === 'number' ? Math.max(0, Math.round(row[iQty])) : 0;
+      const unit = market ?? median ?? min;
+      if (unit == null || qty <= 0) continue;
+      points.push([ts, min ?? unit, market ?? unit, median ?? unit, qty, 0]);
+    }
+    if (points.length) out.set(itemId, points);
+  }
+  return out;
+}
+
 function pointsFromItem(json: unknown, sinceMs: number, itemId: number): number[][] {
   if (!isRecord(json) || !Array.isArray(json.points)) return [];
   const iTs = columnIndex(json.fields, 'ts', 0);
@@ -313,6 +345,26 @@ function upsertPoints(series: BundleSeries, points: number[][], replaceExisting:
 async function backfill(history: HistoryFile, tracked: number[]): Promise<void> {
   if (history.region !== 'us' && history.region !== 'eu') return;
   const since = Date.now() - 14 * DAY_MS;
+  try {
+    const json = await umbralGet(
+      `https://umbralmarket.com/api/forever/v1/history?region=${encodeURIComponent(history.region)}&house=${history.houseId}`,
+    );
+    const bulk = pointsFromBulk(json, since, new Set(tracked));
+    let filled = 0;
+    for (const itemId of tracked) {
+      const points = bulk.get(itemId);
+      if (!points?.length) continue;
+      const series = history.series[String(itemId)] ?? { points: [], curve: [] };
+      upsertPoints(series, points, false);
+      history.series[String(itemId)] = series;
+      filled += 1;
+    }
+    if (filled) history.umbral = true;
+    console.log(`Umbral bulk history filled ${filled}/${tracked.length} item(s) for house ${history.houseId}.`);
+    return;
+  } catch (error) {
+    console.warn(`Umbral bulk history failed; falling back to per-item history. ${error instanceof Error ? error.message : error}`);
+  }
   let split = false;
   let firstBody: unknown;
   try {
@@ -374,10 +426,6 @@ function prune(history: HistoryFile): void {
   }
 }
 
-function emptyHistory(history: HistoryFile): boolean {
-  return Object.values(history.series).every((series) => series.points.length === 0);
-}
-
 function writeHistory(history: HistoryFile): void {
   fs.mkdirSync(historyDir, { recursive: true });
   fs.writeFileSync(path.join(historyDir, `${history.key}.json`), `${JSON.stringify(history)}\n`);
@@ -409,6 +457,7 @@ function loadEnvFile(): void {
 
 async function main(): Promise<void> {
   loadEnvFile();
+  await ensureCatalog();
   const catalog = loadCatalog();
   const token = await blizzardToken();
   const existing = historyFiles();
@@ -416,7 +465,8 @@ async function main(): Promise<void> {
   const tracked = new Set(catalog.tracked);
   for (const market of markets) {
     console.log(`Updating ${market.region.toUpperCase()} ${market.rulesetName} ${market.faction} #${market.houseId}`);
-    if (emptyHistory(market)) await backfill(market, catalog.tracked);
+    const missing = catalog.tracked.filter((itemId) => (market.series[String(itemId)]?.points.length ?? 0) === 0);
+    if (missing.length) await backfill(market, missing);
     await appendBlizzard(token, market, tracked);
     prune(market);
     writeHistory(market);

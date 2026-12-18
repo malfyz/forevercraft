@@ -40,7 +40,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/history
-          git diff --staged --quiet || git commit -m "Update auction history [skip ci]"
+          if [ -f data/recipes-catalog.json ]; then git add data/recipes-catalog.json; fi
+          git diff --staged --quiet || git commit -m "Update auction history and recipe catalog [skip ci]"
           git push
       - run: npm run build -w @forevercraft/client
       - uses: actions/configure-pages@v5

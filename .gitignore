@@ -9,3 +9,4 @@ client/dist
 shared/dist
 .DS_Store
 *.log
+data/recipes-catalog.json.tmp
