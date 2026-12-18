@@ -1,0 +1,43 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(1000px 420px at 0% -10%, rgba(245, 185, 66, 0.08), transparent 55%),
+    radial-gradient(800px 360px at 100% 0%, rgba(16, 185, 129, 0.05), transparent 45%),
+    #0b0e14;
+  color: #e8edf5;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #243044;
+  border-radius: 99px;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+.num {
+  font-family: "Cascadia Mono", "Cascadia Code", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}

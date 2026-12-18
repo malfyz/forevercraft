@@ -1,0 +1,22 @@
+{
+  "name": "forevercraft",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "client"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @forevercraft/client",
+    "build": "npm run build -w @forevercraft/client",
+    "preview": "npm run preview -w @forevercraft/client",
+    "data": "tsx scripts/fetch-and-build-data.ts",
+    "test": "npm run test -w @forevercraft/shared",
+    "typecheck": "npm run typecheck -w @forevercraft/shared && npm run typecheck -w @forevercraft/client"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}
