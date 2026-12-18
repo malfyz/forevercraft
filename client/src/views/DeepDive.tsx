@@ -1,4 +1,20 @@
-import { DAYS, analyzeRecipe, formatCopper, formatHourLabel, simulateCraft, type HeatCellDto, type VendorMode } from '@forevercraft/shared';
+import {
+  DAYS,
+  bestContiguousWindow,
+  chooseUnitCost,
+  expandHeat,
+  formatCopper,
+  formatHourLabel,
+  goldPerDay,
+  groupByDowHour,
+  lookbackStart,
+  simulateCraft,
+  type HeatCellDto,
+  type RecipeFile,
+  type SeriesPointDto,
+  type VendorMode,
+  type WindowDto,
+} from '@forevercraft/shared';
 import { AlertTriangle, ArrowLeft, Clock } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Area, Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -6,22 +22,123 @@ import { Gold, Pct } from '../components/Gold';
 import { Heatmap } from '../components/Heatmap';
 import { Spark } from '../components/Spark';
 import { EmptyMarket, useSelectedMarket } from '../components/Shell';
+import { useRecipeDetail } from '../data';
 import { formatWhen, PROFESSION_META, QUALITY, cx } from '../lib';
 import { readVendorOverrides, writeVendorOverride } from '../local';
 import { usePrefs } from '../state';
 
+function asWindow(pick: { label: string; avg: number; dow: number; hour: number; length: number } | null): WindowDto | null {
+  if (!pick) return null;
+  return { label: pick.label, avg: Math.round(pick.avg), dow: pick.dow, hour: pick.hour, length: pick.length };
+}
+
+function presentRecipe(file: RecipeFile, lookback: '7d' | '14d' | '30d' | 'all', priceMode: 'p15' | 'min' | 'median', gross: boolean, timeZone: string, overrides: Record<string, VendorMode>) {
+  const view = file.views[priceMode]?.[lookback];
+  if (!view) return null;
+  const full = file.series[priceMode] ?? [];
+  const start = lookbackStart(lookback, full.at(-1)?.ts ?? Date.now());
+  const windowed = full.filter((point) => point.ts >= start);
+  const sellScale = gross && file.cutRate < 1 ? 1 / (1 - file.cutRate) : 1;
+  const localClock = timeZone !== file.serverTimeZone;
+  let buyHeatmap = expandHeat(view.buyHeat);
+  let sellHeatmap = expandHeat(view.sellHeat);
+  let bestBuy = view.bestBuy;
+  let bestSell = view.bestSell;
+  if (localClock) {
+    const buyCells = groupByDowHour(
+      windowed.map((point) => ({ ts: point.ts, value: point.matCost, quantity: point.quantity, lowConfidence: point.lowConfidence })),
+      timeZone,
+    );
+    const sellCells = groupByDowHour(
+      windowed.map((point) => ({ ts: point.ts, value: point.netSell * sellScale, quantity: point.quantity, lowConfidence: point.lowConfidence })),
+      timeZone,
+    );
+    buyHeatmap = buyCells;
+    sellHeatmap = sellCells;
+    bestBuy = asWindow(bestContiguousWindow(buyCells, 'low'));
+    bestSell = asWindow(bestContiguousWindow(sellCells, 'high'));
+  } else if (sellScale !== 1) {
+    sellHeatmap = sellHeatmap.map((cell) => (cell.avg == null ? cell : { ...cell, avg: Math.round(cell.avg * sellScale) }));
+    if (bestSell) bestSell = { ...bestSell, avg: Math.round(bestSell.avg * sellScale) };
+  }
+  let liveMat = view.liveMatCost;
+  const reagents = file.reagents.map((reagent, index) => {
+    const chosen = chooseUnitCost({
+      market: reagent.marketUnit[priceMode],
+      vendor: reagent.vendorPriceCopper,
+      isVendorItem: reagent.isVendorItem,
+      override: overrides[`${file.recipe.recipeId}:${reagent.itemId}`] ?? 'auto',
+    });
+    const auto = reagent.unitCost[priceMode];
+    if (liveMat != null && auto != null && chosen.copper != null) liveMat += (chosen.copper - auto) * reagent.quantity;
+    const best = view.reagentBest[index];
+    return {
+      itemId: reagent.itemId,
+      name: reagent.name,
+      quality: reagent.quality,
+      quantity: reagent.quantity,
+      useVendor: overrides[`${file.recipe.recipeId}:${reagent.itemId}`] ?? 'auto',
+      unitCost: chosen.copper,
+      costSource: chosen.source,
+      lineCost: chosen.copper == null ? null : chosen.copper * reagent.quantity,
+      marketUnit: reagent.marketUnit[priceMode],
+      bestBuyLabel: best?.label ?? null,
+      spark: file.views[priceMode]?.['14d']?.reagentSpark[index] ?? [],
+      curve: reagent.curve,
+    };
+  });
+  const splitNet = localClock || gross ? (bestBuy && bestSell ? Math.round(bestSell.avg - bestBuy.avg) : null) : view.splitNet;
+  const splitBuy = bestBuy?.avg ?? null;
+  const sellSide = gross ? view.liveGrossSell : view.liveNetSell;
+  const liveNetProfit = liveMat != null && sellSide != null ? sellSide - liveMat : null;
+  const siblings = view.compared.map((row) => {
+    if (!gross || row.splitNet == null || row.splitBuy == null || file.cutRate >= 1) return row;
+    const profit = Math.round((row.splitBuy + row.splitNet) / (1 - file.cutRate)) - row.splitBuy;
+    return { ...row, goldPerDay: goldPerDay(profit, row.cooldownHours) };
+  });
+  let bestId: number | null = null;
+  if (gross && siblings.length > 1) {
+    const ranked = [...siblings].sort((a, b) => (b.goldPerDay ?? -Infinity) - (a.goldPerDay ?? -Infinity));
+    bestId = ranked[0]?.recipeId ?? null;
+  }
+  const series: SeriesPointDto[] = windowed.map((point) =>
+    gross ? { ...point, netSell: point.grossSell, profit: point.grossSell - point.matCost } : point,
+  );
+  return {
+    recipe: file.recipe,
+    cutRate: file.cutRate,
+    series,
+    reagents,
+    buyHeatmap,
+    sellHeatmap,
+    bestBuy,
+    bestSell,
+    splitNet,
+    splitRoi: splitNet != null && splitBuy != null && splitBuy > 0 ? splitNet / splitBuy : view.splitRoi,
+    liveNetProfit,
+    goldPerDay: goldPerDay(splitNet, file.recipe.cooldownHours),
+    sellWall: view.sellWall,
+    sellWallDetail: view.sellWallDetail,
+    lowConfidenceLive: view.lowConfidenceLive,
+    comparedCooldown: siblings.map((row) => ({ ...row, best: bestId == null ? row.best : row.recipeId === bestId })),
+    personalBasket: null as number | null,
+    personalCoverage: 0,
+  };
+}
+
 export function DeepDive({ recipeId }: { recipeId: number }) {
   const { prefs, timeZone } = usePrefs();
-  const { market, boot } = useSelectedMarket();
+  const { market, isLoading, isError, error } = useSelectedMarket();
+  const detail = useRecipeDetail(market?.key ?? null, recipeId);
   const [qty, setQty] = useState(1);
   const [showQty, setShowQty] = useState(true);
   const [pinBuy, setPinBuy] = useState<HeatCellDto | null>(null);
   const [pinSell, setPinSell] = useState<HeatCellDto | null>(null);
   const [overrides, setOverrides] = useState(readVendorOverrides);
-  const data = useMemo(() => {
-    if (!boot.data || !market) return null;
-    return analyzeRecipe(boot.data, market, { lookback: prefs.lookback, priceMode: prefs.priceMode, gross: prefs.gross, timeZone }, recipeId, overrides);
-  }, [boot.data, market, prefs, timeZone, recipeId, overrides]);
+  const data = useMemo(
+    () => (detail.data ? presentRecipe(detail.data, prefs.lookback, prefs.priceMode, prefs.gross, timeZone, overrides) : null),
+    [detail.data, prefs.lookback, prefs.priceMode, prefs.gross, timeZone, overrides],
+  );
   const chart = useMemo(() => {
     return (data?.series ?? []).map((point) => {
       const lower = Math.min(point.matCost, point.netSell);
@@ -47,9 +164,9 @@ export function DeepDive({ recipeId }: { recipeId: number }) {
     );
   }, [data, qty]);
 
-  if (boot.isLoading) return <p className="text-sm text-mist">Loading recipe…</p>;
+  if (isLoading || detail.isLoading) return <p className="text-sm text-mist">Loading recipe…</p>;
   if (!market) return <EmptyMarket />;
-  if (boot.isError || !data) return <p className="text-sm text-loss">{(boot.error as Error)?.message ?? 'Recipe unavailable.'}</p>;
+  if (isError || detail.isError || !data) return <p className="text-sm text-loss">{((detail.error ?? error) as Error)?.message ?? 'Recipe unavailable.'}</p>;
 
   const pinned = pinBuy?.avg != null && pinSell?.avg != null;
   const buyAvg = pinned ? pinBuy.avg! : data.bestBuy?.avg ?? null;

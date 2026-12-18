@@ -1,9 +1,9 @@
-import { FACTIONS, REGIONS, RULESET_PRESETS, type BundleMarket, type Faction, type Lookback, type PriceMode, type RegionCode, type TimeMode } from '@forevercraft/shared';
+import { FACTIONS, REGIONS, RULESET_PRESETS, type Faction, type Lookback, type PriceMode, type RegionCode, type TimeMode } from '@forevercraft/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { LayoutGrid, RefreshCw, ShoppingCart } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { marketHasPrices, useBundle } from '../data';
-import { ago, cx, pickMarket } from '../lib';
+import { pickPublished, useBootScreener, useMarketScreener } from '../data';
+import { ago, cx } from '../lib';
 import { usePrefs } from '../state';
 
 const NAV = [
@@ -13,10 +13,24 @@ const NAV = [
 
 export function useSelectedMarket() {
   const { prefs } = usePrefs();
-  const boot = useBundle();
+  const boot = useBootScreener();
   const markets = boot.data?.markets ?? [];
-  const market = pickMarket(markets, prefs.region, prefs.rulesetId, prefs.faction, prefs.houseId);
-  return { boot, market, markets };
+  const market = pickPublished(markets, prefs.region, prefs.rulesetId, prefs.faction, prefs.houseId);
+  const switched = Boolean(market && boot.data && market.key !== boot.data.market.key);
+  const placeholder = Boolean(boot.data && boot.data.rows.length === 0 && market && !switched);
+  const marketFile = switched || placeholder;
+  const other = useMarketScreener(market?.key ?? null, marketFile);
+  const file = marketFile ? (other.data ?? (other.isError ? (boot.data ?? null) : null)) : (boot.data ?? null);
+  return {
+    file,
+    market: file?.market ?? market,
+    markets,
+    isLoading: boot.isLoading || (marketFile && other.isLoading),
+    isError: boot.isError || (switched && other.isError),
+    error: (marketFile ? other.error : boot.error) ?? boot.error,
+    isFetching: boot.isFetching || other.isFetching,
+    umbral: Boolean((file ?? boot.data)?.umbral),
+  };
 }
 
 function Segment<T extends string | number>({
@@ -51,7 +65,8 @@ function Segment<T extends string | number>({
 
 export function Shell({ route, children }: { route: string; children: ReactNode }) {
   const { prefs, setPrefs, timeZone } = usePrefs();
-  const { boot, market, markets } = useSelectedMarket();
+  const selected = useSelectedMarket();
+  const { market, markets, isFetching, umbral } = selected;
   const queryClient = useQueryClient();
   const houses = markets.filter((row) => row.region === prefs.region && row.rulesetId === prefs.rulesetId && row.faction === prefs.faction);
   const pill = market ? `Updated ${ago(market.lastSyncedAt)}` : 'No published house';
@@ -129,17 +144,22 @@ export function Shell({ route, children }: { route: string; children: ReactNode 
             onChange={(timeMode) => setPrefs({ timeMode })}
           />
           <div className="ml-auto flex items-center gap-2">
-            {market && marketHasPrices(market) && (
+            {market?.hasPrices && (
               <span className="rounded-full border border-profit/50 bg-profit/15 px-2.5 py-1 text-[11px] font-semibold tracking-wide text-profit">
                 LIVE
               </span>
             )}
             <button
               type="button"
-              onClick={() => void queryClient.invalidateQueries({ queryKey: ['bundle'] })}
+              onClick={() => {
+                void queryClient.invalidateQueries({ queryKey: ['screener'] });
+                void queryClient.invalidateQueries({ queryKey: ['modes'] });
+                void queryClient.invalidateQueries({ queryKey: ['recipe'] });
+                void queryClient.invalidateQueries({ queryKey: ['materials'] });
+              }}
               className="inline-flex items-center gap-2 rounded-full border border-line bg-panel px-3 py-1 text-xs text-slate-200 hover:border-gold/50"
             >
-              <RefreshCw size={13} className={boot.isFetching ? 'animate-spin' : ''} />
+              <RefreshCw size={13} className={isFetching ? 'animate-spin' : ''} />
               {pill}
             </button>
           </div>
@@ -170,7 +190,7 @@ export function Shell({ route, children }: { route: string; children: ReactNode 
         </aside>
         <main className="min-w-0 px-4 py-4">{children}</main>
       </div>
-      {boot.data?.umbral && (
+      {umbral && (
         <footer className="border-t border-line px-4 py-2 text-center text-[11px] text-mist">
           <a href="https://umbralmarket.com/forever" target="_blank" rel="noreferrer" className="hover:text-gold">
             Data by Umbral Market
@@ -189,4 +209,3 @@ export function EmptyMarket({ message }: { message?: string }) {
   );
 }
 
-export type { BundleMarket };

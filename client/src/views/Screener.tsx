@@ -1,37 +1,115 @@
-import { analyzeScreener, type ScreenerRow } from '@forevercraft/shared';
+import { bestCooldownIds, goldPerDay, lookbackIndex, showMetric, type MetricTuple, type PackedRow } from '@forevercraft/shared';
 import { AlertTriangle, Clock, Plus, Search } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Gold, Pct } from '../components/Gold';
 import { Spark } from '../components/Spark';
 import { EmptyMarket, useSelectedMarket } from '../components/Shell';
-import { marketHasPrices } from '../data';
+import { usePriceModes } from '../data';
 import { PROFESSION_META, QUALITY, cx } from '../lib';
-import { addShop, readVendorOverrides } from '../local';
+import { addShop } from '../local';
 import { usePrefs } from '../state';
+
+const PAGE = 50;
+
+function useDebounced(value: string, wait: number): string {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), wait);
+    return () => window.clearTimeout(timer);
+  }, [value, wait]);
+  return debounced;
+}
+
+interface ViewRow {
+  recipeId: number;
+  name: string;
+  profession: string;
+  notes: string | null;
+  cooldownHours: number | null;
+  cooldownGroup: string | null;
+  stationReq: string | null;
+  outputName: string;
+  outputQuality: number;
+  lowLiquidity: boolean;
+  spark: number[];
+  liveMatCost: number | null;
+  liveNetProfit: number | null;
+  splitNet: number | null;
+  splitRoi: number | null;
+  spreadDelta: number | null;
+  bestBuyLabel: string | null;
+  bestSellLabel: string | null;
+  sellWall: boolean;
+  goldPerDay: number | null;
+  bestInGroup: boolean;
+}
+
+function viewRow(row: PackedRow, tuple: MetricTuple | null, labels: string[], gross: boolean, cutRate: number): ViewRow {
+  const shown = showMetric(tuple, labels, gross, cutRate);
+  return {
+    recipeId: row[0],
+    name: row[1],
+    profession: row[2],
+    notes: row[4],
+    cooldownHours: row[5],
+    cooldownGroup: row[6],
+    stationReq: row[7],
+    outputName: row[8] || row[1],
+    outputQuality: row[3],
+    lowLiquidity: row[10] === 1,
+    spark: row[11],
+    liveMatCost: shown.liveMatCost,
+    liveNetProfit: shown.liveNetProfit,
+    splitNet: shown.splitNet,
+    splitRoi: shown.splitRoi,
+    spreadDelta: shown.spreadDelta,
+    bestBuyLabel: shown.bestBuyLabel,
+    bestSellLabel: shown.bestSellLabel,
+    sellWall: shown.sellWall,
+    goldPerDay: goldPerDay(shown.splitNet, row[5]),
+    bestInGroup: false,
+  };
+}
 
 const FILTERS = ['All', 'Alchemy', 'Blacksmithing', 'Cooking', 'Enchanting', 'Engineering', 'Leatherworking', 'Tailoring', 'Mining'];
 
 type SortKey = 'name' | 'liveMatCost' | 'liveNetProfit' | 'splitNet' | 'splitRoi';
 
 export function Screener() {
-  const { prefs, timeZone } = usePrefs();
-  const { market, boot } = useSelectedMarket();
+  const { prefs } = usePrefs();
+  const { market, file, isLoading, isError, error } = useSelectedMarket();
+  const modes = usePriceModes(market?.key ?? null, prefs.priceMode);
   const [profession, setProfession] = useState('All');
   const [q, setQ] = useState('');
+  const query = useDebounced(q, 150);
   const [hideCd, setHideCd] = useState(false);
   const [positive, setPositive] = useState(false);
   const [liquid, setLiquid] = useState(false);
   const [liveNow, setLiveNow] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'splitNet', dir: -1 });
   const [listed, setListed] = useState<number | null>(null);
+  const [page, setPage] = useState(0);
   const scored = useMemo(() => {
-    if (!boot.data || !market) return [];
-    return analyzeScreener(boot.data, market, { lookback: prefs.lookback, priceMode: prefs.priceMode, gross: prefs.gross, timeZone }, readVendorOverrides()).rows;
-  }, [boot.data, market, prefs, timeZone]);
+    if (!file) return [];
+    const index = lookbackIndex(prefs.lookback);
+    const rows = file.rows.map((row, rowIndex) => {
+      const tuple =
+        prefs.priceMode === 'min'
+          ? modes.data?.min[rowIndex]?.[index]
+          : prefs.priceMode === 'median'
+            ? modes.data?.median[rowIndex]?.[index]
+            : row[12][index];
+      return viewRow(row, tuple ?? null, file.labels, prefs.gross, file.cutRate);
+    });
+    const best = bestCooldownIds(rows);
+    for (const row of rows) row.bestInGroup = best.has(row.recipeId);
+    return rows;
+  }, [file, modes.data, prefs.lookback, prefs.priceMode, prefs.gross]);
   const rows = useMemo(() => {
+    const needle = query.trim().toLowerCase();
     const list = scored.filter((row) => {
       if (profession !== 'All' && row.profession !== profession) return false;
-      if (q && !`${row.name} ${row.outputName}`.toLowerCase().includes(q.toLowerCase())) return false;
+      if (needle && !`${row.name} ${row.outputName}`.toLowerCase().includes(needle)) return false;
       if (hideCd && row.cooldownHours) return false;
       if (positive && (row.splitNet == null || row.splitNet <= 0)) return false;
       if (liquid && row.lowLiquidity) return false;
@@ -39,7 +117,7 @@ export function Screener() {
       return true;
     });
     const dir = sort.dir;
-    const value = (row: ScreenerRow): number | string | null => row[sort.key];
+    const value = (row: ViewRow): number | string | null => row[sort.key];
     list.sort((a, b) => {
       const av = value(a);
       const bv = value(b);
@@ -50,10 +128,17 @@ export function Screener() {
       return (av - bv) * dir;
     });
     return list;
-  }, [scored, profession, q, hideCd, positive, liquid, liveNow, sort]);
+  }, [scored, profession, query, hideCd, positive, liquid, liveNow, sort]);
+  useEffect(() => {
+    setPage(0);
+  }, [profession, query, hideCd, positive, liquid, liveNow, sort, prefs.lookback, prefs.priceMode, prefs.gross]);
 
-  if (boot.isLoading) return <p className="text-sm text-mist">Loading markets…</p>;
-  if (!market) return <EmptyMarket />;
+  if (isLoading) return <p className="text-sm text-mist">Loading markets…</p>;
+  if (!market || !file) return <EmptyMarket />;
+
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE));
+  const safePage = Math.min(page, pages - 1);
+  const visible = rows.slice(safePage * PAGE, safePage * PAGE + PAGE);
 
   const toggle = (key: SortKey) => setSort((current) => ({ key, dir: current.key === key ? (current.dir === 1 ? -1 : 1) : -1 }));
 
@@ -86,8 +171,9 @@ export function Screener() {
         <Toggle on={liveNow} set={setLiveNow} label="Profitable Live Now" />
         <span className="ml-auto self-center text-mist">{rows.length} recipes</span>
       </div>
-      {boot.isError && <p className="text-sm text-loss">{(boot.error as Error).message}</p>}
-      {!marketHasPrices(market) && (
+      {isError && <p className="text-sm text-loss">{(error as Error).message}</p>}
+      {prefs.priceMode !== 'p15' && modes.isLoading && <p className="text-xs text-mist">Loading {prefs.priceMode === 'min' ? 'lowest' : 'median'} prices…</p>}
+      {!market.hasPrices && (
         <p className="rounded-lg border border-dashed border-line bg-panel px-3 py-2 text-sm text-mist">
           This house has no snapshots yet. The hourly publish covers US / PvP / Alliance.
         </p>
@@ -108,14 +194,7 @@ export function Screener() {
             </tr>
           </thead>
           <tbody>
-            {boot.isLoading && (
-              <tr>
-                <td colSpan={9} className="px-3 py-8 text-mist">
-                  Scoring crafts…
-                </td>
-              </tr>
-            )}
-            {rows.map((row) => {
+            {visible.map((row) => {
               const meta = PROFESSION_META[row.profession];
               return (
                 <tr
@@ -163,7 +242,7 @@ export function Screener() {
                   <td className="px-3 py-2 text-right"><Pct value={row.splitRoi} /></td>
                   <td className="px-3 py-2"><Window label={row.bestBuyLabel} /></td>
                   <td className="px-3 py-2"><Window label={row.bestSellLabel} sell /></td>
-                  <td className="px-3 py-2"><Spark values={row.supplySpark} /></td>
+                  <td className="px-3 py-2"><Spark values={row.spark} /></td>
                   <td className="px-2 py-2">
                     <button
                       type="button"
@@ -181,7 +260,7 @@ export function Screener() {
                 </tr>
               );
             })}
-            {!boot.isLoading && rows.length === 0 && (
+            {rows.length === 0 && (
               <tr>
                 <td colSpan={9} className="px-3 py-8 text-mist">
                   No recipes match these filters.
@@ -191,6 +270,19 @@ export function Screener() {
           </tbody>
         </table>
       </div>
+      {rows.length > PAGE && (
+        <div className="flex items-center justify-end gap-2 text-xs text-mist">
+          <span>
+            {safePage * PAGE + 1}–{Math.min(rows.length, (safePage + 1) * PAGE)} of {rows.length}
+          </span>
+          <button type="button" disabled={safePage === 0} onClick={() => setPage(safePage - 1)} className="rounded border border-line px-2 py-1 disabled:opacity-40">
+            Prev
+          </button>
+          <button type="button" disabled={safePage >= pages - 1} onClick={() => setPage(safePage + 1)} className="rounded border border-line px-2 py-1 disabled:opacity-40">
+            Next
+          </button>
+        </div>
+      )}
     </div>
   );
 }

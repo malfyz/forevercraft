@@ -12,6 +12,7 @@
     "build": "npm run build -w @forevercraft/client",
     "preview": "npm run preview -w @forevercraft/client",
     "data": "tsx scripts/fetch-and-build-data.ts",
+    "publish": "tsx scripts/fetch-and-build-data.ts --publish-only",
     "recipes": "tsx scripts/sync-recipes.ts",
     "test": "npm run test -w @forevercraft/shared",
     "typecheck": "npm run typecheck -w @forevercraft/shared && npm run typecheck -w @forevercraft/client"

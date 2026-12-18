@@ -8,7 +8,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx src/pricing.test.ts"
+    "test": "tsx src/pricing.test.ts && tsx src/publish.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",

@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { aggregateListings, factionFromHouseName, rulesetLabel, type AppBundle, type BundleItem, type BundleRecipe, type BundleSeries, type HistoryFile, type Listing } from '@forevercraft/shared';
+import { aggregateListings, factionFromHouseName, publishMarket, rulesetLabel, SERVER_TIME_ZONES, type AppBundle, type BundleItem, type BundleRecipe, type BundleSeries, type HistoryFile, type Listing, type PublishedMarket, type ScreenerFile } from '@forevercraft/shared';
 import { catalogFile, ensureCatalog } from './sync-recipes.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const historyDir = path.join(root, 'data', 'history');
-const bundleFile = path.join(root, 'client', 'public', 'data', 'app.json');
+const publicData = path.join(root, 'client', 'public', 'data');
 const USER_AGENT = 'ForeverCraft/1.0';
 const DAY_MS = 86_400_000;
 const KEEP_MS = 30 * DAY_MS;
@@ -431,18 +431,60 @@ function writeHistory(history: HistoryFile): void {
   fs.writeFileSync(path.join(historyDir, `${history.key}.json`), `${JSON.stringify(history)}\n`);
 }
 
-function writeBundle(catalog: Catalog, markets: HistoryFile[]): void {
+function writePublished(catalog: Catalog, markets: HistoryFile[]): void {
   const items: Record<string, BundleItem> = {};
   for (const [id, item] of catalog.items) items[String(id)] = item;
+  const generatedAt = Date.now();
   const bundle: AppBundle = {
-    generatedAt: Date.now(),
+    generatedAt,
     umbral: markets.some((market) => market.umbral),
     items,
     recipes: catalog.recipes,
     markets: markets.map(({ umbral: _umbral, ...market }) => market),
   };
-  fs.mkdirSync(path.dirname(bundleFile), { recursive: true });
-  fs.writeFileSync(bundleFile, `${JSON.stringify(bundle)}\n`);
+  const summaries: PublishedMarket[] = markets.map((market) => ({
+    key: market.key,
+    region: market.region,
+    rulesetId: market.rulesetId,
+    rulesetName: market.rulesetName,
+    houseId: market.houseId,
+    houseName: market.houseName,
+    faction: market.faction,
+    lastSyncedAt: market.lastSyncedAt,
+    hasPrices: Object.values(market.series).some((series) => series.points.length > 0),
+  }));
+  fs.mkdirSync(publicData, { recursive: true });
+  let fallback: ScreenerFile | null = null;
+  for (const market of markets) {
+    const zone = SERVER_TIME_ZONES[market.region] ?? 'UTC';
+    console.log(`Precomputing ${market.key} for ${zone}…`);
+    const published = publishMarket(bundle, market, zone);
+    const screener: ScreenerFile = {
+      generatedAt,
+      umbral: bundle.umbral,
+      timeZone: zone,
+      cutRate: published.cutRate,
+      market: summaries.find((row) => row.key === market.key) ?? summaries[0],
+      markets: summaries,
+      labels: published.labels,
+      rows: published.rows,
+    };
+    const dir = path.join(publicData, market.key);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(path.join(dir, 'recipes'), { recursive: true });
+    const body = JSON.stringify(screener);
+    fs.writeFileSync(path.join(dir, 'screener.json'), body);
+    fs.writeFileSync(path.join(dir, 'modes.json'), JSON.stringify(published.modes));
+    fs.writeFileSync(path.join(dir, 'materials.json'), JSON.stringify(published.materials));
+    for (const [recipeId, file] of published.recipes) {
+      fs.writeFileSync(path.join(dir, 'recipes', `${recipeId}.json`), JSON.stringify(file));
+    }
+    const kb = Buffer.byteLength(body) / 1024;
+    console.log(`${market.key}: screener ${kb.toFixed(0)} KB, ${published.rows.length} recipes, ${published.recipes.size} detail files.`);
+    if (kb > 250) console.warn(`${market.key} screener is above 250 KB.`);
+    if (!fallback || market.faction === 'Alliance') fallback = screener;
+  }
+  if (fallback) fs.writeFileSync(path.join(publicData, 'screener.json'), JSON.stringify(fallback));
 }
 
 function loadEnvFile(): void {
@@ -471,11 +513,19 @@ async function main(): Promise<void> {
     prune(market);
     writeHistory(market);
   }
-  writeBundle(catalog, markets);
-  console.log(`Wrote ${markets.length} market history file(s) and ${path.relative(root, bundleFile)}.`);
+  writePublished(catalog, markets);
+  console.log(`Wrote ${markets.length} market history file(s) and the screener bundle.`);
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exit(1);
-});
+async function publishOnly(): Promise<void> {
+  writePublished(loadCatalog(), historyFiles());
+}
+
+const entry = process.argv[1]?.replace(/\\/g, '/') ?? '';
+if (entry.endsWith('/fetch-and-build-data.ts') || entry.endsWith('/fetch-and-build-data.js')) {
+  const run = process.argv.includes('--publish-only') ? publishOnly : main;
+  run().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
+}

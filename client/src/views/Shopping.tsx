@@ -1,15 +1,17 @@
-import { buildShopping } from '@forevercraft/shared';
+import { shoppingFromMaterials } from '@forevercraft/shared';
 import { Copy, Download, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Gold } from '../components/Gold';
 import { EmptyMarket, useSelectedMarket } from '../components/Shell';
+import { useMaterials } from '../data';
 import { PROFESSION_META } from '../lib';
 import { readShop, readVendorOverrides, writeShop } from '../local';
 import { usePrefs } from '../state';
 
 export function Shopping() {
-  const { prefs, timeZone } = usePrefs();
-  const { market, boot } = useSelectedMarket();
+  const { prefs } = usePrefs();
+  const { market, file, isLoading, isError, error } = useSelectedMarket();
+  const materials = useMaterials(market?.key ?? null);
   const [copied, setCopied] = useState(false);
   const marketKey = market?.key ?? '';
   const [lines, setLines] = useState(() => readShop(marketKey));
@@ -17,17 +19,28 @@ export function Shopping() {
     setLines(readShop(marketKey));
   }, [marketKey]);
   const data = useMemo(() => {
-    if (!boot.data || !market) return null;
-    return buildShopping(boot.data, market, { lookback: prefs.lookback, priceMode: prefs.priceMode, gross: prefs.gross, timeZone }, lines, readVendorOverrides());
-  }, [boot.data, market, prefs, timeZone, lines]);
+    if (!materials.data || !file) return null;
+    const names = new Map(file.rows.map((row) => [row[0], row]));
+    const queued = lines.map((line) => {
+      const row = names.get(line.recipeId);
+      return {
+        recipeId: line.recipeId,
+        name: row?.[1] ?? `Recipe ${line.recipeId}`,
+        profession: row?.[2] ?? '',
+        outputName: row?.[8] || row?.[1] || `Recipe ${line.recipeId}`,
+        targetCraftQty: line.targetCraftQty,
+      };
+    });
+    return shoppingFromMaterials(materials.data, queued, prefs.priceMode, prefs.lookback, readVendorOverrides());
+  }, [materials.data, file, prefs.priceMode, prefs.lookback, lines]);
   const update = (next: typeof lines) => {
     if (!market) return;
     writeShop(market.key, next);
     setLines(next);
   };
 
-  if (boot.isLoading) return <p className="text-sm text-mist">Loading…</p>;
-  if (!market) return <EmptyMarket />;
+  if (isLoading || materials.isLoading) return <p className="text-sm text-mist">Loading…</p>;
+  if (!market || !file) return <EmptyMarket />;
 
   const copy = async () => {
     if (!data) return;
@@ -62,7 +75,7 @@ export function Shopping() {
           </button>
         </div>
       </div>
-      {boot.isError && <p className="text-sm text-loss">{(boot.error as Error).message}</p>}
+      {(isError || materials.isError) && <p className="text-sm text-loss">{((materials.error ?? error) as Error).message}</p>}
       <div className="rounded-xl border border-line bg-panel p-3">
         <h2 className="mb-2 text-sm font-semibold">Queued crafts</h2>
         {!data?.lines.length && <p className="text-sm text-mist">Nothing queued. Use + List on the screener.</p>}

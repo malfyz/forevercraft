@@ -13,7 +13,7 @@ npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. The page reads `client/public/data/app.json`.
+Open http://127.0.0.1:5173. The page loads `client/public/data/screener.json` and fetches a recipe file only when you open that recipe.
 
 ## Data job
 
@@ -25,7 +25,7 @@ BLIZZARD_CLIENT_SECRET=...
 npm run data
 ```
 
-That writes `data/history/{region}-{ruleset}-{house}.json` and refreshes `client/public/data/app.json`. The default house is **US / PvP / Alliance**.
+That writes `data/history/{region}-{ruleset}-{house}.json` and precomputes `client/public/data/{market}/screener.json` plus one JSON file per recipe. The default house is **US / PvP / Alliance**. `npm run publish` rebuilds those files from history already on disk.
 
 If `data/recipes-catalog.json` is missing, or its `syncedAt` is older than 7 days, the same job rebuilds it first (`npm run recipes` does only that step). It reads Blizzard's Forever profession API for Alchemy, Blacksmithing, Cooking, Enchanting, Engineering, Leatherworking, and Tailoring, keeps tradeable recipes at skill 200 and above, and merges `data/forever-recipes-seed.json` on top so vendor prices, cooldowns, and Forever-only recipes stay.
 

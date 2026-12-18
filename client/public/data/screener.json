@@ -1,0 +1,32 @@
+{
+  "generatedAt": 0,
+  "umbral": false,
+  "timeZone": "America/Los_Angeles",
+  "cutRate": 0.05,
+  "market": {
+    "key": "us-1-110",
+    "region": "us",
+    "rulesetId": 1,
+    "rulesetName": "PvP",
+    "houseId": 110,
+    "houseName": "Alliance",
+    "faction": "Alliance",
+    "lastSyncedAt": null,
+    "hasPrices": false
+  },
+  "markets": [
+    {
+      "key": "us-1-110",
+      "region": "us",
+      "rulesetId": 1,
+      "rulesetName": "PvP",
+      "houseId": 110,
+      "houseName": "Alliance",
+      "faction": "Alliance",
+      "lastSyncedAt": null,
+      "hasPrices": false
+    }
+  ],
+  "labels": [],
+  "rows": []
+}
