@@ -134,12 +134,12 @@ check('best buy is the cheap healthy block and best sell is the rich one', () =>
   assert.equal(buy.dow, 0);
   assert.equal(buy.hour, 10);
   assert.equal(buy.length, 3);
-  assert.equal(buy.label, 'Sun 10 AM–12 PM');
+  assert.equal(buy.label, 'Sun 11:00 AM');
   assert.ok(sell);
   assert.equal(sell.dow, 2);
   assert.equal(sell.hour, 18);
   assert.equal(sell.length, 3);
-  assert.match(sell.label, /^Tue 6–8 PM$/);
+  assert.equal(sell.label, 'Tue 7:00 PM');
 });
 
 check('sell wall and cooldown gold per day', () => {

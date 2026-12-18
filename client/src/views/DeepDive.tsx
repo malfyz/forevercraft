@@ -1,4 +1,4 @@
-import { analyzeRecipe, formatCopper, simulateCraft, type HeatCellDto, type VendorMode } from '@forevercraft/shared';
+import { DAYS, analyzeRecipe, formatCopper, formatHourLabel, simulateCraft, type HeatCellDto, type VendorMode } from '@forevercraft/shared';
 import { AlertTriangle, ArrowLeft, Clock } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Area, Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -56,8 +56,8 @@ export function DeepDive({ recipeId }: { recipeId: number }) {
   const sellAvg = pinned ? pinSell.avg! : data.bestSell?.avg ?? null;
   const profit = buyAvg != null && sellAvg != null ? Math.round(sellAvg - buyAvg) : data.splitNet;
   const roi = profit != null && buyAvg ? profit / buyAvg : data.splitRoi;
-  const buyLabel = pinned ? `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][pinBuy.dow]} ${pinBuy.hour}:00` : data.bestBuy?.label;
-  const sellLabel = pinned ? `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][pinSell.dow]} ${pinSell.hour}:00` : data.bestSell?.label;
+  const buyLabel = pinned ? `${DAYS[pinBuy.dow]} ${formatHourLabel(pinBuy.hour)}` : data.bestBuy?.label;
+  const sellLabel = pinned ? `${DAYS[pinSell.dow]} ${formatHourLabel(pinSell.hour)}` : data.bestSell?.label;
   const meta = PROFESSION_META[data.recipe.profession];
 
   return (

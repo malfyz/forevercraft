@@ -1,4 +1,4 @@
-import { DAYS, medianNumbers, type HeatCellDto } from '@forevercraft/shared';
+import { DAYS, formatHourLabel, medianNumbers, type HeatCellDto } from '@forevercraft/shared';
 import { formatCopper } from '@forevercraft/shared';
 import { useMemo, useState } from 'react';
 import { cx } from '../lib';
@@ -9,6 +9,12 @@ function mix(a: string, b: string, t: number): string {
   const [br, bg, bb] = parse(b);
   const channel = (from: number, to: number) => Math.round(from + (to - from) * t).toString(16).padStart(2, '0');
   return `#${channel(ar, br)}${channel(ag, bg)}${channel(ab, bb)}`;
+}
+
+function axisHour(hour: number): string {
+  const suffix = hour >= 12 ? 'pm' : 'am';
+  const h = hour % 12 === 0 ? 12 : hour % 12;
+  return `${h}${suffix}`;
 }
 
 function cellColor(t: number, invert: boolean): string {
@@ -52,7 +58,7 @@ export function Heatmap({
             <span />
             {Array.from({ length: 24 }, (_, hour) => (
               <span key={hour} className="text-center">
-                {hour % 3 === 0 ? hour : ''}
+                {hour % 3 === 0 ? axisHour(hour) : ''}
               </span>
             ))}
           </div>
@@ -74,7 +80,7 @@ export function Heatmap({
                       onClick={() => cell.avg != null && onPin(cell)}
                       className={cx('h-5 rounded-[2px] border', selected ? 'border-gold' : 'border-transparent', cell.avg == null && 'cursor-default border-dashed border-line/80')}
                       style={{ background: cell.avg == null ? 'transparent' : cellColor(t, mode === 'sell') }}
-                      aria-label={`${day} ${cell.hour}:00`}
+                      aria-label={`${day} ${formatHourLabel(cell.hour)}`}
                     />
                   );
                 })}
@@ -86,7 +92,7 @@ export function Heatmap({
         {active?.avg != null ? (
           <>
             <span className="text-slate-200">
-              {DAYS[active.dow]} {String(active.hour).padStart(2, '0')}:00
+              {DAYS[active.dow]} {formatHourLabel(active.hour)}
             </span>
             {' · '}
             <span className="num text-slate-100">{formatCopper(Math.round(active.avg))}</span>

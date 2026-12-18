@@ -256,17 +256,25 @@ function formatClock(hour: number): { h: number; suffix: 'AM' | 'PM' } {
   return { h, suffix };
 }
 
+/** 12-hour clock. Minute defaults to the top of the hour. */
+export function formatHourLabel(hour: number, minute = 0): string {
+  const clock = formatClock(((hour % 24) + 24) % 24);
+  return `${clock.h}:${String(minute).padStart(2, '0')} ${clock.suffix}`;
+}
+
+/**
+ * A single clock time in the middle of a good hourly block.
+ * A 5–6 PM window (length 2 starting at 17) is 5:30 PM.
+ */
 export function formatWindowLabel(dow: number, hour: number, length: number): string {
-  const start = formatClock(hour);
-  const endIndex = hour + length - 1;
-  const endHour = endIndex % 24;
-  const endDow = (dow + Math.floor(endIndex / 24)) % 7;
-  const end = formatClock(endHour);
-  if (endDow !== dow) {
-    return `${DAYS[dow]} ${start.h}${start.suffix}–${DAYS[endDow]} ${end.h}${end.suffix}`;
-  }
-  if (start.suffix === end.suffix) return `${DAYS[dow]} ${start.h}–${end.h} ${end.suffix}`;
-  return `${DAYS[dow]} ${start.h} ${start.suffix}–${end.h} ${end.suffix}`;
+  const span = Math.max(1, length);
+  const offsetMinutes = ((span - 1) * 60) / 2;
+  const totalMinutes = hour * 60 + offsetMinutes;
+  const dayShift = Math.floor(totalMinutes / (24 * 60));
+  const minuteOfDay = ((totalMinutes % (24 * 60)) + 24 * 60) % (24 * 60);
+  const midHour = Math.floor(minuteOfDay / 60);
+  const midMinute = minuteOfDay % 60;
+  return `${DAYS[(dow + dayShift) % 7]} ${formatHourLabel(midHour, midMinute)}`;
 }
 
 function medianOf(values: number[]): number {
