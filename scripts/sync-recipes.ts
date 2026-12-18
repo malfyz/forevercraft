@@ -9,6 +9,7 @@ export const catalogFile = path.join(root, 'data', 'recipes-catalog.json');
 const USER_AGENT = 'ForeverCraft/1.0';
 const NAMESPACE = 'static-forever-us';
 const MIN_SKILL = 200;
+const CATALOG_REVISION = 2;
 const CATALOG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const PROFESSIONS = ['Alchemy', 'Blacksmithing', 'Cooking', 'Enchanting', 'Engineering', 'Leatherworking', 'Tailoring'];
 const SKILL_LINES = new Set([164, 165, 171, 185, 197, 202, 333]);
@@ -57,6 +58,7 @@ interface CatalogItem {
 
 interface Candidate {
   recipeId: number;
+  name: string;
   profession: string;
   tierMin: number;
   tierMax: number;
@@ -194,18 +196,30 @@ function csvRows(text: string): string[][] {
   return rows;
 }
 
-async function loadSkillBySpell(): Promise<Map<number, number>> {
+function skillKey(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+async function foreverBuild(): Promise<string> {
   const builds = await fetch('https://wago.tools/api/builds', { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } });
   const body = await readJson(builds);
   const latest = isRecord(body) && Array.isArray(body.wowf) ? body.wowf.find(isRecord) : null;
   const version = latest && typeof latest.version === 'string' ? latest.version : '';
   if (!builds.ok || !version) throw new Error('Could not find the current WoW: Forever client build for skill ranks.');
-  const csvRes = await fetch(`https://wago.tools/db2/SkillLineAbility/csv?build=${encodeURIComponent(version)}`, {
-    headers: { 'User-Agent': USER_AGENT },
-  });
-  if (!csvRes.ok) throw new Error(`Skill rank table returned HTTP ${csvRes.status}.`);
-  const rows = csvRows(await csvRes.text());
-  const header = rows[0] ?? [];
+  return version;
+}
+
+async function loadSkillByName(): Promise<Map<string, number>> {
+  const version = await foreverBuild();
+  const headers = { 'User-Agent': USER_AGENT };
+  const [abilityRes, nameRes] = await Promise.all([
+    fetch(`https://wago.tools/db2/SkillLineAbility/csv?build=${encodeURIComponent(version)}`, { headers }),
+    fetch(`https://wago.tools/db2/SpellName/csv?build=${encodeURIComponent(version)}`, { headers }),
+  ]);
+  if (!abilityRes.ok) throw new Error(`Skill rank table returned HTTP ${abilityRes.status}.`);
+  if (!nameRes.ok) throw new Error(`Spell name table returned HTTP ${nameRes.status}.`);
+  const abilityRows = csvRows(await abilityRes.text());
+  const header = abilityRows[0] ?? [];
   const col = (name: string) => header.indexOf(name);
   const spellCol = col('Spell');
   const lineCol = col('SkillLine');
@@ -214,18 +228,27 @@ async function loadSkillBySpell(): Promise<Map<number, number>> {
   if (spellCol < 0 || lineCol < 0 || minCol < 0 || lowCol < 0) {
     throw new Error('Skill rank table is missing Spell or skill columns.');
   }
-  const skills = new Map<number, number>();
-  for (const cells of rows.slice(1)) {
+  const bySpell = new Map<number, number>();
+  for (const cells of abilityRows.slice(1)) {
     const line = Number(cells[lineCol]);
     if (!SKILL_LINES.has(line)) continue;
     const spell = Number(cells[spellCol]);
     const skill = publishedSkill(Number(cells[minCol]), Number(cells[lowCol]));
     if (!spell || skill == null) continue;
-    const previous = skills.get(spell);
-    if (previous == null || skill > previous) skills.set(spell, skill);
+    const previous = bySpell.get(spell);
+    if (previous == null || skill > previous) bySpell.set(spell, skill);
   }
-  console.log(`Loaded ${skills.size} crafting skill ranks from Forever build ${version}.`);
-  return skills;
+  const byName = new Map<string, number>();
+  for (const cells of csvRows(await nameRes.text()).slice(1)) {
+    const skill = bySpell.get(Number(cells[0]));
+    const name = cells[1];
+    if (skill == null || !name) continue;
+    const key = skillKey(name);
+    const previous = byName.get(key);
+    if (previous == null || skill > previous) byName.set(key, skill);
+  }
+  console.log(`Loaded ${byName.size} crafting recipe names from Forever build ${version}.`);
+  return byName;
 }
 
 function namedId(value: unknown): { id: number; name: string } | null {
@@ -265,27 +288,30 @@ async function collectCandidates(token: string): Promise<Candidate[]> {
       }
       const tierMin = num(tier.json.minimum_skill_level);
       const tierMax = num(tier.json.maximum_skill_level);
+      const tierName = typeof tier.json.name === 'string' ? tier.json.name : String(tierId);
       const categories = Array.isArray(tier.json.categories) ? tier.json.categories : [];
+      let listed = 0;
       for (const category of categories) {
         if (!isRecord(category) || !Array.isArray(category.recipes)) continue;
         for (const recipeRef of category.recipes) {
           const recipe = namedId(recipeRef);
           if (!recipe) continue;
+          listed += 1;
           const existing = candidates.get(recipe.id);
           if (existing && existing.tierMin >= tierMin) continue;
-          candidates.set(recipe.id, { recipeId: recipe.id, profession, tierMin, tierMax });
+          candidates.set(recipe.id, { recipeId: recipe.id, name: recipe.name, profession, tierMin, tierMax });
         }
       }
+      console.log(`${profession} ${tierName} ${tierMin}-${tierMax}: ${listed} recipes`);
     }
     console.log(`${profession}: ${[...candidates.values()].filter((row) => row.profession === profession).length} recipes listed.`);
   }
   return [...candidates.values()];
 }
 
-function keepCandidate(candidate: Candidate, skills: Map<number, number> | null): boolean {
-  const skill = skills?.get(candidate.recipeId);
+function keepCandidate(candidate: Candidate, skills: Map<string, number>): boolean {
+  const skill = skills.get(skillKey(candidate.name));
   if (skill != null) return skill >= MIN_SKILL;
-  if (candidate.tierMax > 0 && candidate.tierMax < MIN_SKILL) return false;
   return candidate.tierMin >= MIN_SKILL;
 }
 
@@ -371,27 +397,28 @@ function seedItems(raw: unknown): CatalogItem[] {
   return items;
 }
 
-function catalogAgeMs(): number | null {
-  if (!fs.existsSync(catalogFile)) return null;
+function catalogIsFresh(): boolean {
+  if (!fs.existsSync(catalogFile)) return false;
   try {
     const raw = JSON.parse(fs.readFileSync(catalogFile, 'utf8')) as unknown;
-    if (isRecord(raw) && typeof raw.syncedAt === 'string') {
+    if (!isRecord(raw) || num(raw.revision) < CATALOG_REVISION) return false;
+    if (typeof raw.syncedAt === 'string') {
       const syncedAt = Date.parse(raw.syncedAt);
-      if (Number.isFinite(syncedAt)) return Date.now() - syncedAt;
+      return Number.isFinite(syncedAt) && Date.now() - syncedAt < CATALOG_MAX_AGE_MS;
     }
   } catch {
-    return Number.POSITIVE_INFINITY;
+    return false;
   }
-  return Date.now() - fs.statSync(catalogFile).mtimeMs;
+  return Date.now() - fs.statSync(catalogFile).mtimeMs < CATALOG_MAX_AGE_MS;
 }
 
 export async function ensureCatalog(): Promise<void> {
-  const age = catalogAgeMs();
-  if (age != null && age < CATALOG_MAX_AGE_MS) return;
+  if (catalogIsFresh()) return;
+  const fallback = fs.existsSync(catalogFile);
   try {
     await syncRecipes();
   } catch (error) {
-    if (age != null && Number.isFinite(age)) {
+    if (fallback) {
       console.warn(`Recipe sync failed; using the catalog on disk. ${error instanceof Error ? error.message : error}`);
       return;
     }
@@ -406,13 +433,10 @@ export async function syncRecipes(): Promise<void> {
   const manualRecipes = seedRecipes(seedRaw);
   const manualItems = seedItems(seedRaw);
   const candidates = await collectCandidates(token);
-  const wide = candidates.filter((candidate) => candidate.tierMin < MIN_SKILL && !(candidate.tierMax > 0 && candidate.tierMax < MIN_SKILL));
-  const skills = wide.length ? await loadSkillBySpell() : null;
-  if (skills && wide.length >= 20) {
-    const matched = wide.filter((candidate) => skills.has(candidate.recipeId)).length;
-    if (matched / wide.length < 0.2) {
-      throw new Error(`Skill ranks matched ${matched} of ${wide.length} recipes. Refusing to drop the rest as low-level.`);
-    }
+  const skills = await loadSkillByName();
+  const matched = candidates.filter((candidate) => skills.has(skillKey(candidate.name))).length;
+  if (candidates.length >= 20 && matched / candidates.length < 0.2) {
+    throw new Error(`Skill ranks matched ${matched} of ${candidates.length} recipe names. Refusing to drop the rest as low-level.`);
   }
   const selected = candidates.filter((candidate) => keepCandidate(candidate, skills));
   console.log(`Fetching ${selected.length} recipes at skill ${MIN_SKILL}+ (${candidates.length - selected.length} below ${MIN_SKILL} skipped).`);
@@ -454,7 +478,7 @@ export async function syncRecipes(): Promise<void> {
       }
       const name = typeof recipeRes.json.name === 'string' && recipeRes.json.name ? recipeRes.json.name : crafted.name;
       const quantity = isRecord(recipeRes.json.crafted_quantity) ? num(recipeRes.json.crafted_quantity.value, 1) : 1;
-      const skill = skills?.get(candidate.recipeId);
+      const skill = skills.get(skillKey(candidate.name));
       const itemName = typeof itemRes.json.name === 'string' && itemRes.json.name ? itemRes.json.name : name;
       if (itemName) names.set(crafted.id, itemName);
       qualityHint.set(crafted.id, qualityOf(itemRes.json));
@@ -508,6 +532,7 @@ export async function syncRecipes(): Promise<void> {
 
   const catalog = {
     syncedAt: new Date().toISOString(),
+    revision: CATALOG_REVISION,
     source: NAMESPACE,
     about: 'Generated by scripts/sync-recipes.ts. Seed recipes override the API on the same output item so vendor prices, cooldowns, and Forever-only crafts stay put.',
     items: [...items.values()].sort((a, b) => a.itemId - b.itemId),
